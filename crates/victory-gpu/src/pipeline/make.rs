@@ -145,6 +145,10 @@ const MAX_SLOTS: usize = 128;
 static CRASHED: [AtomicBool; MAX_SLOTS] = [const { AtomicBool::new(false) }; MAX_SLOTS];
 static FAULT_ADDR: [AtomicU64; MAX_SLOTS] = [const { AtomicU64::new(0) }; MAX_SLOTS];
 static FAULT_RIP: [AtomicU64; MAX_SLOTS] = [const { AtomicU64::new(0) }; MAX_SLOTS];
+/// The top of the first crashed worker's stack, for the report: where a
+/// stack overflow fails (`memset`, a probe) says nothing of who recursed.
+static STACK_TOP: [AtomicU64; 512] = [const { AtomicU64::new(0) }; 512];
+static STACK_TOP_OF: AtomicUsize = AtomicUsize::new(usize::MAX);
 static NEXT_SLOT: AtomicUsize = AtomicUsize::new(0);
 /// The event the handler signals (a Win32 handle).
 static CRASH_EVENT: AtomicUsize = AtomicUsize::new(0);
@@ -226,16 +230,21 @@ fn guard_start() {
 }
 
 /// The handler: a worker inside a compile read or wrote one of the first
-/// pages. See [`guard_start`].
+/// pages, or ran out of stack (vkd3d-proton's DXIL converter recurses
+/// without end on some of the title's shaders). See [`guard_start`].
 unsafe extern "system" fn compiler_crashed(
     info: *mut windows_sys::Win32::System::Diagnostics::Debug::EXCEPTION_POINTERS,
 ) -> i32 {
     use windows_sys::Win32::System::Threading::{SetEvent, Sleep};
     const ACCESS_VIOLATION: i32 = 0xc000_0005_u32 as i32;
+    const STACK_OVERFLOW: i32 = 0xc000_00fd_u32 as i32;
     const CONTINUE_SEARCH: i32 = 0;
     // SAFETY: the system passes a live record.
     let record = unsafe { &*(*info).ExceptionRecord };
-    if record.ExceptionCode != ACCESS_VIOLATION || record.NumberParameters < 2 || record.ExceptionInformation[1] >= 0x10000 {
+    let first_pages = record.ExceptionCode == ACCESS_VIOLATION
+        && record.NumberParameters >= 2
+        && record.ExceptionInformation[1] < 0x10000;
+    if !first_pages && record.ExceptionCode != STACK_OVERFLOW {
         return CONTINUE_SEARCH;
     }
     if !COMPILING.try_with(|c| c.get()).unwrap_or(false) {
@@ -248,8 +257,22 @@ unsafe extern "system" fn compiler_crashed(
     let _ = COMPILING.try_with(|c| c.set(false));
     FAULT_ADDR[slot].store(record.ExceptionInformation[1] as u64, Ordering::Relaxed);
     #[cfg(target_arch = "x86_64")]
-    // SAFETY: the system passes a live context.
-    FAULT_RIP[slot].store(unsafe { (*(*info).ContextRecord).Rip }, Ordering::Relaxed);
+    {
+        // SAFETY: the system passes a live context.
+        let context = unsafe { &*(*info).ContextRecord };
+        FAULT_RIP[slot].store(context.Rip, Ordering::Relaxed);
+        if STACK_TOP_OF
+            .compare_exchange(usize::MAX, slot, Ordering::AcqRel, Ordering::Relaxed)
+            .is_ok()
+        {
+            let top = context.Rsp as *const u64;
+            for (i, word) in STACK_TOP.iter().enumerate() {
+                // SAFETY: what is above the stack pointer is the thread's
+                // committed stack, far more than 4 KiB of it in a crash this deep.
+                word.store(unsafe { top.add(i).read_volatile() }, Ordering::Relaxed);
+            }
+        }
+    }
     CRASHED[slot].store(true, Ordering::Release);
     let event = CRASH_EVENT.load(Ordering::Acquire);
     if event != 0 {
@@ -277,6 +300,53 @@ fn watch() {
     }
 }
 
+/// The code addresses on the top of `slot`'s stack as `module+offset`, if it
+/// is the one [`STACK_TOP`] holds.
+fn stack_top(slot: usize) -> String {
+    use windows_sys::Win32::System::LibraryLoader::{
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        GetModuleFileNameW, GetModuleHandleExW,
+    };
+    if STACK_TOP_OF.load(Ordering::Acquire) != slot {
+        return String::new();
+    }
+    let mut found = Vec::new();
+    for word in &STACK_TOP {
+        let at = word.load(Ordering::Relaxed);
+        let mut module = std::ptr::null_mut();
+        // SAFETY: a lookup by address that takes no reference.
+        let known = unsafe {
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+                    | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                at as *const u16,
+                &mut module,
+            )
+        } != 0;
+        // (Wine answers address 0 with the executable.)
+        if !known || at < module as u64 {
+            continue;
+        }
+        let mut name = [0u16; 260];
+        // SAFETY: a loaded module and a buffer of ours.
+        let len =
+            unsafe { GetModuleFileNameW(module, name.as_mut_ptr(), name.len() as u32) } as usize;
+        let path = String::from_utf16_lossy(&name[..len]);
+        let file = path.rsplit(['\\', '/']).next().unwrap_or_default();
+        let place = format!("{file}+{:#x}", at - module as u64);
+        // A recursion is one place over and over: once, with a count.
+        match found.last_mut() {
+            Some((last, count)) if *last == place => *count += 1,
+            _ => found.push((place, 1)),
+        }
+    }
+    found
+        .iter()
+        .map(|(place, count)| format!("{place} x{count}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// The worker at `slot` is gone with the pipeline it was making.
 fn lost(slot: usize) {
     let job = {
@@ -291,6 +361,7 @@ fn lost(slot: usize) {
         shaders = ?p.shaders,
         rip = format_args!("{:#x}", FAULT_RIP[slot].load(Ordering::Relaxed)),
         address = format_args!("{:#x}", FAULT_ADDR[slot].load(Ordering::Relaxed)),
+        stack = stack_top(slot),
         "the driver's compiler crashed making a pipeline: it is left out, the worker is replaced"
     );
     let known = bad_keys(|keys| !keys.insert(p.key.clone()));
