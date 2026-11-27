@@ -493,13 +493,34 @@ fn open(device: &ID3D12Device1, blob: Blob) -> Option<Library> {
     // The rejected bytes are let go (a mapped file is unmapped) before the
     // empty library is made: nothing reads them any more.
     drop(blob);
-    let library = make(&[]).ok()?;
+    let library = empty_library(device).ok()?;
     Some(Library {
         library,
         _blob: Blob::None,
         added: AtomicU64::new(0),
         saving: RwLock::new(()),
     })
+}
+
+/// An empty library, asked for with a null blob. The wrapper would pass an
+/// empty slice's dangling pointer: Windows only looks at the length, but
+/// vkd3d-proton refuses it with E_INVALIDARG, and no pipeline is ever kept.
+/// (From Impre-visible's Marvisak/VIctory#1722.)
+fn empty_library(device: &ID3D12Device1) -> windows::core::Result<ID3D12PipelineLibrary1> {
+    let mut out = std::ptr::null_mut();
+    // SAFETY: the method's own arguments; on success `out` holds a reference
+    // that from_raw takes over.
+    unsafe {
+        (device.vtable().CreatePipelineLibrary)(
+            device.as_raw(),
+            std::ptr::null(),
+            0,
+            &ID3D12PipelineLibrary::IID,
+            &mut out,
+        )
+        .ok()?;
+        ID3D12PipelineLibrary::from_raw(out).cast()
+    }
 }
 
 /// A pipeline's name in the library: the hash of what its host

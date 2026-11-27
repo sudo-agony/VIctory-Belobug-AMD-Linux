@@ -1,7 +1,15 @@
-# VIctory on an RX 7900 XTX
+# VIctory on Linux
 
 A fork of [VIctory](https://github.com/Marvisak/VIctory), a compatibility layer
-that runs an Xbox Series title natively on Windows from files the user supplies.
+that runs an Xbox Series title natively on Windows from files the user supplies,
+by way of [Belobug's AMD fork](https://github.com/Belobug/VIctory-Belobug-AMD).
+
+**This fork is for Linux, through GE-Proton.** VIctory hands most of the
+title's calls straight to Windows and draws through Direct3D 12, so it runs as
+a Windows program under Wine with vkd3d-proton, built on Linux with
+`cargo-xwin`. A native port would mean writing Wine's job and a Vulkan back end
+over again. Windows still builds and runs as before. Start at
+[Running it on Linux](#running-it-on-linux).
 
 ## The goal
 
@@ -20,7 +28,99 @@ lighting that is too bright or too dark when walking indoors are next in line.
 copy of the game. It is not affiliated with or endorsed by the game's developer
 or publisher.
 
-## Where it stands (2026-11-26)
+## Running it on Linux
+
+### Where it stands (2026-11-27)
+
+One PC: CachyOS (kernel 7.3.5), Ryzen 9 5950X, 62 GB of RAM, Radeon RX 7800 XT
+(16 GB, RADV from Mesa 26.3.1), GE-Proton11-14, Series X files.
+
+| | |
+|---|---|
+| Shaders that translate | all the title uses: 25,694 in 174 s (the 195 left are unused geometry shaders, as on Windows) |
+| Start | the title screen at 30 fps (33.3 ms a frame); the RX 7800 XT is picked over the second card by itself |
+| Pipelines | kept between runs and started early on the next one |
+| The world | not reached on this PC yet |
+| `victory-gpu` tests under Wine | 391 of 396 pass; the 5 others are listed under [Differences under Wine](#differences-under-wine) |
+
+On another PC (RX 7900 XT, CachyOS, an older fork) the world rendered with the
+same fixes, at 410-650 ms a frame
+([fxceless/victory-fork#184](https://github.com/fxceless/victory-fork/issues/184)).
+
+### What it needs, and why
+
+| | Why |
+|---|---|
+| GE-Proton 11-13 or newer | older dxil-spirv emits invalid SPIR-V for the first mesh pipeline |
+| A wineserver that keeps mapped views in a tree (`scripts/linux/make-proton.sh`) | the title maps single 64 KiB views by the thousand, ~22,000 at once; stock wineserver walks all of them on every map and unmap, and the world runs at seconds per frame |
+| Microsoft's `d3dcompiler_47` (installed by `play.sh` with winetricks) | Wine's own compiler refuses the runtime's HLSL: indirect draws are dropped and the world is black |
+| `VKD3D_CONFIG=descriptor_heap` (set by `play.sh`) | without it vkd3d-proton caps the view heap at 1,000,000; the title asks for 1,245,184 and the GPU faults about 45 s in |
+
+### Setup, once
+
+```sh
+sudo pacman -S --needed base-devel git clang lld llvm flex bison autoconf python winetricks rustup
+cargo install --locked cargo-xwin
+git clone https://github.com/4G0NYY/VIctory-Belobug-AMD-Linux
+cd VIctory-Belobug-AMD-Linux
+cp victory.example.toml victory.toml        # paths as Wine sees them: / is Z:\
+scripts/linux/make-proton.sh                # a minute or two plus downloads; makes GE-Proton11-14-victory
+```
+
+`victory.toml` for a dump in `~/Games/title`:
+
+```toml
+[paths]
+game_dir = 'Z:\home\you\Games\title'
+cache_dir = 'Z:\home\you\.local\share\victory\cache'
+data_dir = 'Z:\home\you\.local\share\victory\data'
+```
+
+`make-proton.sh` downloads GE-Proton if it is missing, applies GE's own Wine
+patches to its source, builds only the wineserver with
+`scripts/linux/wineserver-views-tree.patch`, and puts a hard-linked copy of
+GE-Proton with that wineserver beside it. Steam lists the copy as
+"GE-Proton11-14 (VIctory wineserver)". Pass another tag to build for it.
+
+### Build and play
+
+```sh
+cargo xwin build --locked --profile diag -p victory --features diagnostics --target x86_64-pc-windows-msvc
+scripts/linux/play.sh ~/Games/title/<the title's exe>
+```
+
+The first `cargo xwin` downloads Microsoft's C runtime and Windows SDK
+libraries, under Microsoft's license. The first `play.sh` makes the Wine prefix
+in `~/.local/share/victory/prefix` and installs `d3dcompiler_47`.
+
+`play.sh` takes the settings `scripts/play.ps1` does: `--safe`,
+`--ray-tracing`, `--build release`, and `--set NAME=VALUE` for anything else
+(`--set VICTORY_D3D12_ADAPTER=7800`). `VICTORY_PROTON` and `VICTORY_PREFIX`
+choose another Proton or prefix. To translate every shader ahead of time:
+
+```sh
+cd ~/.local/share/victory   # anywhere outside the repository
+WINEPREFIX=$PWD/prefix ~/.local/share/Steam/compatibilitytools.d/GE-Proton11-14-victory/files/bin/wine \
+    <repo>/target/x86_64-pc-windows-msvc/diag/victory.exe shaders 'Z:\home\you\Games\title\shaders.rpf'
+```
+
+### Differences under Wine
+
+| | Effect |
+|---|---|
+| Wine does not say whether memory is a placeholder (`NtQueryVirtualMemory` class 7) | holes in title memory are asked about again at every refresh: slower, not wrong. Tests `watch::tests::what_is_left_alone_is_no_known_hole`, `watch::many_askers_tests::holes_are_known_until_the_runtime_tells` and `no_mapping_is_lost_between_askers` fail on it |
+| vkd3d-proton accepts what Windows refuses | `pipeline::host::tests::the_runtime_refuses_flags_it_does_not_know` and `root::tests::host_refusals_reach_the_title` fail |
+| Write watches are page faults under Wine | more CPU per frame than on Windows |
+| The relay (on by default, which makes `VICTORY_LATE_WAIT` 3) and `VICTORY_WIDE_BACK=1` | lost the device as loading ended in 3 of 4 runs on an RX 7900 XT, on an older fork ([#184](https://github.com/fxceless/victory-fork/issues/184)); not yet seen here. If it happens, try `--set VICTORY_RELAY=0 --set VICTORY_WIDE_BACK=0` |
+| PC FSR 4 | AMD's SDK offers it to RDNA 4 only; leave `fidelityfx_dir` unset on other cards |
+
+To run the tests under Wine, set
+`CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER` to the Proton copy's `wine`, with
+`WINEPREFIX`, `WINEDLLOVERRIDES='d3d12,d3d12core,dxgi=n'` and
+`VKD3D_CONFIG=descriptor_heap` as `play.sh` sets them, then
+`cargo xwin test --target x86_64-pc-windows-msvc -p victory-gpu`.
+
+## Where it stands on Windows (2026-11-26)
 
 The measurements below come from one Windows 11 PC with an Intel i9-12900K,
 64 GB of system RAM and a Radeon RX 7900 XTX (24 GB of dedicated video memory).
@@ -83,7 +183,7 @@ What is known to be wrong:
   (`victory warm` makes them ahead).
 - Recording a frame in the world makes the title's own watchdog end it.
 
-## How to run it
+## Running it on Windows
 
 You need Windows 10/11 x64, a CPU with AVX2, a Direct3D 12 GPU with shader
 model 6.6 and mesh shaders, Rust (the toolchain is pinned), the MSVC build
