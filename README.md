@@ -30,22 +30,35 @@ or publisher.
 
 ## Running it on Linux
 
-### Where it stands (2026-11-27)
+### Where it stands (2026-11-28)
 
 One PC: CachyOS (kernel 7.3.5), Ryzen 9 5950X, 62 GB of RAM, Radeon RX 7800 XT
-(16 GB, RADV from Mesa 26.3.1), GE-Proton11-14, Series X files.
+(16 GB, RADV from Mesa 26.3.1), GE-Proton11-14, Series X files. Frame times are
+of the opening cutscene in the city at night, 1,000 draws a frame or more,
+`play.sh`'s default settings, a warm cache.
 
 | | |
 |---|---|
+| The world | renders, about **94 ms a frame (about 11 fps)**, p90 106 ms |
+| Before the fixes below | 300 ms a frame (3 fps) |
 | Shaders that translate | all the title uses: 25,694 in 174 s (the 195 left are unused geometry shaders, as on Windows) |
-| Start | the title screen at 30 fps (33.3 ms a frame); the RX 7800 XT is picked over the second card by itself |
+| Start | the title screen at 30 fps; the RX 7800 XT is picked over the second card by itself |
 | Pipelines | kept between runs and started early on the next one |
-| The world | not reached on this PC yet |
-| `victory-gpu` tests under Wine | 391 of 396 pass; the 5 others are listed under [Differences under Wine](#differences-under-wine) |
+| `victory-gpu` tests under Wine | 394 of 396 pass; the 2 others are listed under [Differences under Wine](#differences-under-wine) |
 
-On another PC (RX 7900 XT, CachyOS, an older fork) the world rendered with the
-same fixes, at 410-650 ms a frame
-([fxceless/victory-fork#184](https://github.com/fxceless/victory-fork/issues/184)).
+Where the 300 ms went, and what took it back:
+
+| Fix | ms a frame |
+|---|---|
+| 6 of the title's pipelines send vkd3d-proton's DXIL-to-SPIR-V conversion into endless recursion. Wine ended each pipeline worker on the stack overflow with no word, the pipeline stayed "being made", and every frame waited its whole 500 ms budget for it. The compiler guard now catches a stack overflow as it does a crash: the pipeline is left out (2 compute dispatches a frame), listed in `warm-bad.txt` so later runs skip it, and the worker replaced | 300 to 99 |
+| `ntdll-placeholder-regions.patch`: Wine says which memory is a placeholder, so holes in title memory are no longer asked about at every refresh (12,000 questions a frame to 184) | 99 to 94 |
+| The C runtime is linked into `victory.exe`: Wine's `memcmp` compares 8 bytes at a time and was 18 % of the process's CPU time | the same mean, p90 80 to 71 with the renderer patches on |
+
+What sets the frame now: the card is about 60 % busy. The rest of the frame is
+the title waiting for its submissions to be prepared, and that is spread over
+many small costs. The largest are Wine's memory calls: every `VirtualProtect`,
+`VirtualQuery`, write watch and page remap takes one process-wide lock in Wine,
+so each costs 70-130 us instead of a few.
 
 ### What it needs, and why
 
@@ -55,6 +68,7 @@ same fixes, at 410-650 ms a frame
 | A wineserver that keeps mapped views in a tree (`scripts/linux/make-proton.sh`) | the title maps single 64 KiB views by the thousand, ~22,000 at once; stock wineserver walks all of them on every map and unmap, and the world runs at seconds per frame |
 | Microsoft's `d3dcompiler_47` (installed by `play.sh` with winetricks) | Wine's own compiler refuses the runtime's HLSL: indirect draws are dropped and the world is black |
 | `VKD3D_CONFIG=descriptor_heap` (set by `play.sh`) | without it vkd3d-proton caps the view heap at 1,000,000; the title asks for 1,245,184 and the GPU faults about 45 s in |
+| Wine's `ntdll.so` with `ntdll-placeholder-regions.patch` (`make-proton.sh`) | Wine does not say which memory is a placeholder: about 15-30 ms a frame of questions about holes, and three `watch` tests fail |
 
 ### Setup, once
 
@@ -77,10 +91,11 @@ data_dir = 'Z:\home\you\.local\share\victory\data'
 ```
 
 `make-proton.sh` downloads GE-Proton if it is missing, applies GE's own Wine
-patches to its source, builds only the wineserver with
-`scripts/linux/wineserver-views-tree.patch`, and puts a hard-linked copy of
-GE-Proton with that wineserver beside it. Steam lists the copy as
-"GE-Proton11-14 (VIctory wineserver)". Pass another tag to build for it.
+patches to its source, builds only the wineserver and `ntdll.so` with
+`scripts/linux/wineserver-views-tree.patch` and
+`scripts/linux/ntdll-placeholder-regions.patch`, and puts a hard-linked copy of
+GE-Proton with those two beside it. Steam lists the copy as
+"GE-Proton11-14 (VIctory)". Pass another tag to build for it.
 
 ### Build and play
 
@@ -108,9 +123,12 @@ WINEPREFIX=$PWD/prefix ~/.local/share/Steam/compatibilitytools.d/GE-Proton11-14-
 
 | | Effect |
 |---|---|
-| Wine does not say whether memory is a placeholder (`NtQueryVirtualMemory` class 7) | holes in title memory are asked about again at every refresh: slower, not wrong. Tests `watch::tests::what_is_left_alone_is_no_known_hole`, `watch::many_askers_tests::holes_are_known_until_the_runtime_tells` and `no_mapping_is_lost_between_askers` fail on it |
 | vkd3d-proton accepts what Windows refuses | `pipeline::host::tests::the_runtime_refuses_flags_it_does_not_know` and `root::tests::host_refusals_reach_the_title` fail |
-| Write watches are page faults under Wine | more CPU per frame than on Windows |
+| vkd3d-proton recurses without end on 6 of the title's compute shaders | the guard leaves those pipelines out (above); their dispatches are missing from the picture |
+| A section opened in place (`OpenExistingHeapFromFileMapping`, or a view of one) | the GPU does not see the section's bytes (`VICTORY_INPLACE_PROBE=1`: "the page pool's section in place: reads false, writes false"), while private memory works. **`VICTORY_PORT_CONSTANTS=1` turns the picture black** (and would take the frame to about 60 ms) |
+| The other renderer patches (`VICTORY_PORT_DESCRIPTORS`, `_CBV`, `_GUARD`, `_JOURNAL`) | the picture is right, the frame no faster here |
+| `--console series-s` | no faster here (the card is not what limits the frame) |
+| Write watches are page faults, and memory calls take one lock | more CPU per frame than on Windows |
 | The relay (on by default, which makes `VICTORY_LATE_WAIT` 3) and `VICTORY_WIDE_BACK=1` | lost the device as loading ended in 3 of 4 runs on an RX 7900 XT, on an older fork ([#184](https://github.com/fxceless/victory-fork/issues/184)); not yet seen here. If it happens, try `--set VICTORY_RELAY=0 --set VICTORY_WIDE_BACK=0` |
 | PC FSR 4 | AMD's SDK offers it to RDNA 4 only; leave `fidelityfx_dir` unset on other cards |
 

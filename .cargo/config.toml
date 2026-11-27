@@ -1,2 +1,8 @@
 [alias]
 xtask = "run --quiet --package xtask --"
+
+# The C runtime goes into the executable. Under Wine `memcmp` and `memmove`
+# otherwise come from Wine's ucrtbase, whose `memcmp` compares 8 bytes at a
+# time: 18 % of the process's CPU time in the world (RX 7800 XT, GE-Proton).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
