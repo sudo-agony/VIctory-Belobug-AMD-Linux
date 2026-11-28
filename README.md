@@ -125,7 +125,8 @@ WINEPREFIX=$PWD/prefix ~/.local/share/Steam/compatibilitytools.d/GE-Proton11-14-
 |---|---|
 | vkd3d-proton accepts what Windows refuses | `pipeline::host::tests::the_runtime_refuses_flags_it_does_not_know` and `root::tests::host_refusals_reach_the_title` fail |
 | vkd3d-proton recurses without end on 6 of the title's compute shaders | the guard leaves those pipelines out (above); their dispatches are missing from the picture |
-| A section opened in place (`OpenExistingHeapFromFileMapping`, or a view of one) | the GPU does not see the section's bytes (`VICTORY_INPLACE_PROBE=1`: "the page pool's section in place: reads false, writes false"), while private memory works. **`VICTORY_PORT_CONSTANTS=1` turns the picture black** (and would take the frame to about 60 ms) |
+| A section opened in place (`OpenExistingHeapFromFileMapping`, or a view of one) | **`VICTORY_PORT_CONSTANTS=1` turns the picture black.** Wine's sections are memfd files; libdrm imports a host pointer with `AMDGPU_GEM_USERPTR_ANONONLY`, so the kernel refuses file-backed pages, and vkd3d-proton then gives the heap new memory of its own with only a warning ("Failed to import host memory"). Private memory imports fine (`VICTORY_INPLACE_PROBE=1`) |
+| The same with a libdrm built without that flag (tried, not shipped) | the import works and the picture is right, but the frame is slower: 131 ms against 94. amdgpu walks the page tables of an imported region at every submission, 185 MB of 4 KiB pages about 60 times a frame (70 % of vkd3d-proton's submitting thread), and the card reads the constants from the PC's memory |
 | The other renderer patches (`VICTORY_PORT_DESCRIPTORS`, `_CBV`, `_GUARD`, `_JOURNAL`) | the picture is right, the frame no faster here |
 | `--console series-s` | no faster here (the card is not what limits the frame) |
 | Write watches are page faults, and memory calls take one lock | more CPU per frame than on Windows |
