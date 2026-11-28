@@ -845,7 +845,7 @@ fn note_shared(written: &[(usize, u16)]) -> u64 {
 /// at once; asked with others it failed their asking too, which was then
 /// asked again by halves.
 fn refused_as_view(start: usize, end: usize) -> bool {
-    if !port_guard() || !light() {
+    if !views_known() || !light() {
         return false;
     }
     let (first, last) = (start / BLOCK, end.div_ceil(BLOCK));
@@ -1646,7 +1646,23 @@ static VIEWS: Bits = Bits::new();
 /// Whether a block of `[first, last)` is known view memory and the kernel
 /// need not be asked ([`VIEWS`]).
 fn known_views(first: usize, last: usize) -> bool {
-    port_guard() && light() && VIEWS.any(first, last)
+    views_known() && light() && VIEWS.any(first, last)
+}
+
+/// Whether view memory once guarded is known as such ([`VIEWS`]) and not
+/// asked of the kernel again, which refuses it: with renderer port #6, or
+/// alone (`VICTORY_VIEWS_KNOWN=1`, A/B-able by that name). Under Wine a
+/// refused asking still takes its memory lock: some 240 a frame.
+fn views_known() -> bool {
+    if port_guard() {
+        return true;
+    }
+    #[cfg(feature = "diagnostics")]
+    if let Some(on) = crate::ab::pick("VICTORY_VIEWS_KNOWN") {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("VICTORY_VIEWS_KNOWN").is_ok_and(|v| v.trim() == "1"))
 }
 
 /// A bit per block of the address space, in pieces made when first needed
@@ -2748,11 +2764,10 @@ fn guard(start: usize, end: usize) -> Option<Vec<usize>> {
         }
     }
     let rest = rest();
+    if views_known() && !VIEWS.all(first, last) {
+        (first..last).for_each(|block| VIEWS.set(block));
+    }
     if port_guard() {
-        // (Renderer port #6: known for a view from now on.)
-        if !VIEWS.all(first, last) {
-            (first..last).for_each(|block| VIEWS.set(block));
-        }
         return Some(guard_shared(first, last, &came, rest));
     }
     let mut g = guards_timed();
@@ -2967,6 +2982,10 @@ pub(crate) const MANY_VIEWS: usize = 64;
 /// Whether all the views of a guarded page are guarded together
 /// (`VICTORY_VIEW_GUARD`).
 fn view_guard() -> bool {
+    #[cfg(feature = "diagnostics")]
+    if let Some(on) = crate::ab::pick("VICTORY_VIEW_GUARD") {
+        return on;
+    }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_VIEW_GUARD").is_none_or(|v| v != "0"))
 }

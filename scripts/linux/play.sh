@@ -56,6 +56,8 @@ declare -A settings=(
     [VICTORY_JOIN_COPIES]=1 [VICTORY_INDIRECT_WINDOW]=1 [VICTORY_RELAY_COPY]=1 [VICTORY_CARD_STEPS]=2
     [VICTORY_INDIRECT_BATCH]=2 [VICTORY_MAP_THREADS]=1 [VICTORY_TITLE_PRIORITIES]=0 [VICTORY_CARD_AWAKE]=1
     [VICTORY_SHOW_AFTER]=1 [VICTORY_AMBIENT]=0.8
+    # Wine refuses write watches on views, and each refusal takes its memory lock.
+    [VICTORY_VIEWS_KNOWN]=1
 )
 [[ $build == diag ]] && settings[VICTORY_D3D12_DRED]=light
 if ((safe)); then

@@ -86,10 +86,26 @@ from the next):
 | The game kept on one of the 5950X's two core complexes (`taskset -c 0-7,16-23`), so that each TLB flush reaches half the cores | 101-112, the same as without |
 
 So the guards' cost cannot be traded for the kernel's write watch while a Wine
-system call costs tens of microseconds. What is left is making them cheaper
-where they are: fewer blocks guarded and faulted (the title's writes are hot
-in a few places), the guards' lock held for less, or fewer of the 520 other
-views made read-only a frame.
+system call costs tens of microseconds.
+
+Smaller changes are measured inside one run: `VICTORY_AB=5,<switch>` flips the
+switch every 5 s, and the pairs of phases give the difference to about ±2 ms
+(an A/A run: +2.3 ± 2.2).
+
+| Change, in-run A/B | on minus off, ms a frame |
+|---|---|
+| `VICTORY_VIEWS_KNOWN=1`: view memory once guarded is not asked of the kernel again (it refused 240 askings a frame, each taking Wine's memory lock) | -2.2 ± 2.2 and -2.0 ± 1.6; refused askings 244 to 2, kernel askings 10.9 to 4.7 ms. **On in `play.sh`** |
+| `VICTORY_VIEW_GUARD=0` (other views of a page not guarded: writes through them are missed) | -7.2 ± 1.7: what guarding the other views costs |
+| The other views' blocks made read-only a run of neighbours at a time | +1.0 ± 1.8: they are seldom neighbours in one view |
+| A block written again soon after each take rests longer (`VICTORY_GUARD_HOT=30` without port #6) | +3.0 ± 2.4: the title writes most blocks once a frame, not again within the rest |
+| 20 switches tuned on Windows (`ASYNC_SUBMIT`, `UPLOAD_AHEAD`, `JOIN_PARTS`, `SYNC_*`, `ASK_*`, `SPANS_QUICK`, ...) | none past 1.8 standard errors: the defaults stay |
+
+A `VirtualProtect` costs about 30 us under Wine (6 waiting for its lock, 18
+holding it, 11 of them the `mprotect`), some 1,400 a frame with the title's
+own and the faults'. The faults are spread over some 2,400 blocks, each
+written about once a frame, so each one guarded is a fault and a protection
+change a frame; what would still pay is fewer of them on the submitting
+thread's path.
 
 ### What it needs, and why
 
