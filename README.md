@@ -54,11 +54,34 @@ Where the 300 ms went, and what took it back:
 | `ntdll-placeholder-regions.patch`: Wine says which memory is a placeholder, so holes in title memory are no longer asked about at every refresh (12,000 questions a frame to 184) | 99 to 94 |
 | The C runtime is linked into `victory.exe`: Wine's `memcmp` compares 8 bytes at a time and was 18 % of the process's CPU time | the same mean, p90 80 to 71 with the renderer patches on |
 
-What sets the frame now: the card is about 60 % busy. The rest of the frame is
-the title waiting for its submissions to be prepared, and that is spread over
-many small costs. The largest are Wine's memory calls: every `VirtualProtect`,
-`VirtualQuery`, write watch and page remap takes one process-wide lock in Wine,
-so each costs 70-130 us instead of a few.
+What sets the frame now: the card is about 60 % busy and idle the rest of the
+time behind the title's own threads and VIctory's submitting thread, which
+works 80 of the frame's 85 ms and sleeps about 40 % of it waiting for the
+threads it hands refreshes to (`victory-wide`), the title's main thread and the
+heap records' thread.
+
+The largest single cost is the guards on view memory. Wine refuses write
+watches on views, so VIctory makes view blocks read-only and learns of the
+title's writes by their faults (`crate::watch`). Per frame, measured with
+`VICTORY_FAULT_BOOK`: 648 faults, each a SIGSEGV, Wine's exception dispatch and
+a `VirtualProtect`, about 290 us end to end, most of it waiting for the guards'
+lock (101 ms a frame of the title's threads), which the refreshes hold while
+they make 217 blocks and 520 other views of the same pages read-only. Every
+such `mprotect` also interrupts every core running the process to flush its
+TLB (85,000 such interrupts a second on the title's threads).
+
+Wine's memory lock is not what limits it: held about 45 % of the time (33,000
+takes a second), but the submitting thread waits for it 3-4 ms a frame. Tried
+and not shipped (GE-Proton11-14, the prologue; one run varies by about ±10 ms
+from the next):
+
+| Change | ms a frame (98 without) |
+|---|---|
+| Wine: `NtProtectVirtualMemory` calls `mprotect` after leaving the lock, in ticket order | 105-108: no gain; `mprotect` takes the kernel's mmap lock for writing, which is then the contended one (10.7 to 12.4 us a call) |
+| Wine: a write fault in a read-only page is answered from the page bytes without the lock | 97.5 |
+| `VICTORY_GUARD_REST` 10 or 30 ms instead of 3 | 107, 112: fewer faults, more copying |
+| `VICTORY_PORT_GUARD=1` | 106-108 |
+| Wine keeps write watches on views mapped with `MEM_WRITE_WATCH` (userfaultfd, as for allocations), and VIctory maps the title's views so and asks them instead of guarding | the guard faults are gone, but asking costs more than guarding did: 202 ms. A guarded view known clean is answered by its bits; a watched one is a kernel call that walks its page tables (11 GB of ranges a frame, 1,200 calls), and each other view of its pages is a call too (24,500 calls a frame). Would pay only with the askings of views reworked |
 
 ### What it needs, and why
 
