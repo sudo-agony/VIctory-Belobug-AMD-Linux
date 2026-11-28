@@ -114,6 +114,7 @@ in-run A/B and watching the frame:
 | 1 ms more per submission on the submitting thread (16 a frame) | +9.6 ± 2.2: over half its time is on the frame's path |
 | 2 ms more per landing before the title is told (some 8 a frame) | +1.0 ± 1.6: the title does not wait for landings |
 | Twice the landing threads (8), half (2) | +3.0 ± 1.6, -0.9 ± 1.7 |
+| Ten threads beside the submitting one instead of six (`victory-wide`) | -1.3 ± 1.7: its wait for their jobs is not for want of threads |
 | Wine answering guard faults without its memory lock (patched `ntdll.so`: 57 to 10 us per fault, 28 ms a frame of the title's threads) | -0.7 ± 2.2, with port #6 +1.1 ± 2.3: not on the frame's path |
 
 So the submitting thread is the one to make cheaper. Its biggest waste was the
