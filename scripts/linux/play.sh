@@ -58,6 +58,8 @@ declare -A settings=(
     [VICTORY_SHOW_AFTER]=1 [VICTORY_AMBIENT]=0.8
     # Wine refuses write watches on views, and each refusal takes its memory lock.
     [VICTORY_VIEWS_KNOWN]=1
+    # The card looks for shader writes in buffers of 1-4 MiB too, not the submitting thread.
+    [VICTORY_CARD_BUFFERS_MIN_MB]=1
 )
 [[ $build == diag ]] && settings[VICTORY_D3D12_DRED]=light
 if ((safe)); then
