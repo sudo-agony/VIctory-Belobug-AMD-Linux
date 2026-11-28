@@ -81,7 +81,15 @@ from the next):
 | Wine: a write fault in a read-only page is answered from the page bytes without the lock | 97.5 |
 | `VICTORY_GUARD_REST` 10 or 30 ms instead of 3 | 107, 112: fewer faults, more copying |
 | `VICTORY_PORT_GUARD=1` | 106-108 |
-| Wine keeps write watches on views mapped with `MEM_WRITE_WATCH` (userfaultfd, as for allocations), and VIctory maps the title's views so and asks them instead of guarding | the guard faults are gone, but asking costs more than guarding did: 202 ms. A guarded view known clean is answered by its bits; a watched one is a kernel call that walks its page tables (11 GB of ranges a frame, 1,200 calls), and each other view of its pages is a call too (24,500 calls a frame). Would pay only with the askings of views reworked |
+| Wine keeps write watches on views mapped with `MEM_WRITE_WATCH` (userfaultfd, as for allocations), and VIctory maps the title's views so and asks them instead of guarding | the guard faults are gone, but asking costs more than guarding did: 202 ms. A guarded view known clean is answered by its bits; a watched one is a kernel call that walks its page tables (11 GB of ranges a frame, 1,200 calls), and each other view of its pages is a call too (24,500 calls a frame) |
+| The same, but views stay guarded and only the blocks the guards leave open (resting after a write) are asked of the kernel, for their written pages instead of all their bytes; rests of 3 ms to 1 s | 108-123: one kernel asking under Wine (20-45 us) costs more than copying a 64 KiB block whole (about 5 us). Longer rests cut the guarding (360 to 60 blocks a frame) but not the frame. On the branch `experiment/view-write-watch` |
+| The game kept on one of the 5950X's two core complexes (`taskset -c 0-7,16-23`), so that each TLB flush reaches half the cores | 101-112, the same as without |
+
+So the guards' cost cannot be traded for the kernel's write watch while a Wine
+system call costs tens of microseconds. What is left is making them cheaper
+where they are: fewer blocks guarded and faulted (the title's writes are hot
+in a few places), the guards' lock held for less, or fewer of the 520 other
+views made read-only a frame.
 
 ### What it needs, and why
 
