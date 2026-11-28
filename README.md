@@ -104,8 +104,14 @@ A `VirtualProtect` costs about 30 us under Wine (6 waiting for its lock, 18
 holding it, 11 of them the `mprotect`), some 1,400 a frame with the title's
 own and the faults'. The faults are spread over some 2,400 blocks, each
 written about once a frame, so each one guarded is a fault and a protection
-change a frame; what would still pay is fewer of them on the submitting
-thread's path.
+change a frame.
+
+Taking the protects off the submitting thread would not pay either. The
+critical chain of eight frames (`VICTORY_TIMELINE`, frames 95 and 115) holds
+4-6 ms of `VirtualProtect`, none of it the submitting thread's: it is the
+title's threads opening blocks they fault on. The submitting thread is 7-12 ms
+of a 130 ms frame; the rest is the title's own threads, their waits, and
+landing jobs on VIctory's `victory-views` threads.
 
 ### What it needs, and why
 
