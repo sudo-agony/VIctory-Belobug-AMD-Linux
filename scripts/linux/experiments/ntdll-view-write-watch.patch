@@ -1,0 +1,43 @@
+--- a/dlls/ntdll/unix/virtual.c	2026-11-28 09:28:09.558248613 +0100
++++ b/dlls/ntdll/unix/virtual.c	2026-11-28 10:44:52.352139441 +0100
+@@ -1682,8 +1682,23 @@
+  */
+ static inline BOOL is_write_watch_range( const void *addr, size_t size )
+ {
+-    struct file_view *view = find_view( addr, size );
+-    return view && (view->protect & VPROT_WRITEWATCH);
++    const char *end = (const char *)addr + size;
++    struct file_view *view = find_view( addr, 0 );
++    struct rb_entry *next;
++
++    /* Views next to one another may be watched as one range: a title that maps its memory as
++     * thousands of 64 KiB views is then asked about with one call, not one per view. With the
++     * kernel's write watch the empty placeholders between them may be in it too: they have no
++     * pages to be written. */
++    while (view && ((view->protect & VPROT_WRITEWATCH) ||
++                    (use_kernel_writewatch && (view->protect & VPROT_FREE_PLACEHOLDER))))
++    {
++        if ((const char *)view->base + view->size >= end) return TRUE;
++        if (!(next = rb_next( &view->entry ))) return FALSE;
++        if (RB_ENTRY_VALUE( next, struct file_view, entry )->base != (char *)view->base + view->size) return FALSE;
++        view = RB_ENTRY_VALUE( next, struct file_view, entry );
++    }
++    return FALSE;
+ }
+ 
+ 
+@@ -3843,6 +3858,14 @@
+         /* file mappings must always be accessible */
+         mprotect_range( view->base, view->size, VPROT_COMMITTED, 0 );
+ 
++        /* Windows refuses write watches on views. Here the kernel can keep them, and a title
++         * that maps its memory as views would otherwise have to guard it with page faults. */
++        if (alloc_type & MEM_WRITE_WATCH && use_kernel_writewatch)
++        {
++            view->protect |= VPROT_WRITEWATCH;
++            kernel_writewatch_register_range( view, view->base, view->size );
++        }
++
+         SERVER_START_REQ( map_view )
+         {
+             req->mapping = wine_server_obj_handle( handle );

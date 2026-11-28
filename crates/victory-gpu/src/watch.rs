@@ -685,7 +685,73 @@ fn spread_each<T: Send>(n: usize, each: impl Fn(usize) -> T + Sync) -> Vec<T> {
 /// The pages of `[first, last)` the kernel says were written since it was
 /// last asked, in order, each once, with their written parts; `None` if the range is not write-watched
 /// memory of one reservation. The caller holds the range ([`Asking`]).
+///
+/// A write-watched view (Wine with scripts/linux's ntdll) says only what
+/// was written through itself: what was written through another view of
+/// its pages is asked of that view, counted here, and noted there in the
+/// journal, since that view's next asking no longer finds it.
 fn kernel_written(first: usize, last: usize) -> Option<Vec<(usize, u16)>> {
+    let mut pages = kernel_written_here(first, last)?;
+    // (Other view's page, this range's page), in order of the other views:
+    // views next to one another are asked about together.
+    let mut shown: Vec<(usize, usize)> = elsewhere(first * PAGE, (last - first) * PAGE)
+        .into_iter()
+        .flat_map(|(block, others)| others.into_iter().map(move |other| (other / PAGE, block / PAGE)))
+        .collect();
+    if shown.is_empty() {
+        return Some(pages);
+    }
+    shown.sort_unstable();
+    let mut there = Vec::new();
+    let mut i = 0;
+    while i < shown.len() {
+        let mut k = i + 1;
+        while k < shown.len() && shown[k].0 <= shown[k - 1].0 + 1 {
+            k += 1;
+        }
+        let (from, to) = (shown[i].0, shown[k - 1].0 + 1);
+        // A view that is not watched (not mapped now, or Wine without the
+        // patch) may have been written through: all of it counts.
+        let found = kernel_written_here(from, to).unwrap_or_else(|| (from..to).map(|page| (page, WHOLE)).collect());
+        for (page, parts) in found {
+            there.push((page, parts));
+            let at = shown[i..k].partition_point(|s| s.0 < page);
+            pages.extend(shown[i..k][at..].iter().take_while(|s| s.0 == page).map(|s| (s.1, parts)));
+        }
+        i = k;
+    }
+    if there.is_empty() {
+        return Some(pages);
+    }
+    pages.sort_unstable_by_key(|p| p.0);
+    pages.dedup_by(|later, kept| {
+        let same = later.0 == kept.0;
+        if same {
+            kept.1 |= later.1;
+        }
+        same
+    });
+    note_elsewhere(&there);
+    Some(pages)
+}
+
+/// Notes pages written through other views of the pages an asking was of,
+/// under a number taken as they are noted: a copy taken with an earlier one
+/// copies them again.
+fn note_elsewhere(written: &[(usize, u16)]) {
+    if port_journal() {
+        note_shared(written);
+        return;
+    }
+    let mut j = journal_mut();
+    let now = next_asking();
+    for &(page, parts) in written {
+        j.notes.note(page, parts, now);
+    }
+}
+
+/// [`kernel_written`] of `[first, last)` as mapped there, without its other views.
+fn kernel_written_here(first: usize, last: usize) -> Option<Vec<(usize, u16)>> {
     use windows_sys::Win32::System::Memory::GetWriteWatch;
     const WRITE_WATCH_FLAG_RESET: u32 = 1;
     FOUND.with(|found| {
@@ -839,13 +905,13 @@ fn note_shared(written: &[(usize, u16)]) -> u64 {
     now
 }
 
-/// Whether the kernel would refuse to ask about `[start, end)` for its view
-/// memory (renderer port #6): read-only by our hand, or known a view
-/// ([`VIEWS`]). Such a range is left to [`writes`], which goes to the guards
-/// at once; asked with others it failed their asking too, which was then
-/// asked again by halves.
+/// Whether `[start, end)` is view memory, read-only by our hand or known a
+/// view ([`VIEWS`]), which the guards are asked about rather than the
+/// kernel. Such a range is left to [`writes`], which goes to the guards at
+/// once; asked with others, the kernel refused their asking too (or, where it
+/// watches views, walked them all).
 fn refused_as_view(start: usize, end: usize) -> bool {
-    if !port_guard() || !light() {
+    if !light() {
         return false;
     }
     let (first, last) = (start / BLOCK, end.div_ceil(BLOCK));
@@ -1304,7 +1370,7 @@ pub(crate) fn writes(start: usize, end: usize, guarded: bool) -> Option<(u64, Ve
             }
             #[cfg(feature = "diagnostics")]
             let guarding = std::time::Instant::now();
-            let mut written = guard(first * PAGE, last * PAGE).map(|pages| pages.into_iter().map(|p| (p, WHOLE)).collect::<Vec<_>>());
+            let mut written = guard(first * PAGE, last * PAGE).map(written_parts);
             if written.is_none() && viewed {
                 // Not a view after all (other memory there now): forgotten as
                 // one, and the kernel asked as before.
@@ -1358,6 +1424,46 @@ pub(crate) fn writes(start: usize, end: usize, guarded: bool) -> Option<(u64, Ve
         publish(&pages.iter().map(|p| p.0).collect::<Vec<_>>());
     }
     Some(answer)
+}
+
+/// The parts written of the blocks [`guard`] told as written, in order.
+///
+/// A block the guards left open (the title wrote it a moment ago, and it
+/// rests) is told as written at every asking while it rests; whole, it was
+/// copied whole each time, and longer rests cost more than the faults they
+/// saved. A view the kernel watches (Wine with scripts/linux's ntdll) says
+/// which of its pages were written: asked so, an open block costs a kernel
+/// call per run of them instead of its whole bytes. A block guarded just now
+/// is whole, as the kernel's answer for it may be older than its last copy;
+/// so is one the kernel writes into ([`Guards::left_alone`]).
+fn written_parts(blocks: Vec<usize>) -> Vec<(usize, u16)> {
+    let open = |block: usize| VIEWS.any(block, block + 1) && !PROTECTED.any(block, block + 1);
+    if !blocks.iter().any(|&block| open(block)) {
+        return blocks.into_iter().map(|block| (block, WHOLE)).collect();
+    }
+    let left_alone: Vec<bool> = {
+        let g = guards_shared();
+        blocks.iter().map(|&block| g.left_alone(block)).collect()
+    };
+    let mut parts = Vec::with_capacity(blocks.len());
+    let mut i = 0;
+    while i < blocks.len() {
+        if !open(blocks[i]) || left_alone[i] {
+            parts.push((blocks[i], WHOLE));
+            i += 1;
+            continue;
+        }
+        let mut k = i + 1;
+        while k < blocks.len() && blocks[k] == blocks[k - 1] + 1 && open(blocks[k]) && !left_alone[k] {
+            k += 1;
+        }
+        match kernel_written(blocks[i], blocks[k - 1] + 1) {
+            Some(found) => parts.extend(found),
+            None => parts.extend(blocks[i..k].iter().map(|&block| (block, WHOLE))),
+        }
+        i = k;
+    }
+    parts
 }
 
 /// Whether nothing of `[start, end)` was written that a copy with the notes
@@ -1635,10 +1741,10 @@ pub(crate) fn port_guard_line(frames: f64) {
     );
 }
 
-/// The blocks known to be view memory (renderer port #6): guarded by us
-/// once, or found a view by [`guard`]. The kernel refuses to ask about them
-/// (its write watch is not kept for views), and with the switch such a
-/// range goes to the guards at once. Forgotten when the memory is unmapped
+/// The blocks known to be view memory: mapped as a view of the title's
+/// ([`view_shown`]), guarded by us once, or found a view by [`guard`]. Such a
+/// range goes to the guards at once: Windows keeps no write watch for views,
+/// and where Wine does, the guards still answer a clean range for less. Forgotten when the memory is unmapped
 /// or freed; a block wrongly here is only looked at by the guards, which
 /// find it no view ([`is_view`]) and say the range is not watched.
 static VIEWS: Bits = Bits::new();
@@ -1646,7 +1752,17 @@ static VIEWS: Bits = Bits::new();
 /// Whether a block of `[first, last)` is known view memory and the kernel
 /// need not be asked ([`VIEWS`]).
 fn known_views(first: usize, last: usize) -> bool {
-    port_guard() && light() && VIEWS.any(first, last)
+    light() && VIEWS.any(first, last)
+}
+
+/// The runtime mapped title view memory at `[at, at + len)`: asked about by
+/// the guards from now on ([`VIEWS`]). The kernel may watch it too (Wine
+/// with scripts/linux's ntdll), but asking it costs a call for every range
+/// whether written or not, where the guards answer a clean one by its bits;
+/// it is asked only about the blocks the guards leave open
+/// ([`written_parts`]).
+pub(crate) fn view_shown(at: usize, len: usize) {
+    (at / BLOCK..at.saturating_add(len).div_ceil(BLOCK)).for_each(|block| VIEWS.set(block));
 }
 
 /// A bit per block of the address space, in pieces made when first needed

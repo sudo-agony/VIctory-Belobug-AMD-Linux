@@ -1742,6 +1742,11 @@ fn split(base: usize, len: usize) {
 /// The system calls of [`map`]; `own`: the placeholder at `base` is `len`
 /// long already.
 fn show(base: usize, len: usize, slice: &Slice, own: bool) -> bool {
+    // Windows refuses write watches on views, and the GPU side then guards
+    // them with page faults. Under Wine with scripts/linux's ntdll the kernel
+    // watches them as it watches allocations; Wine without it ignores the
+    // flag, and the GPU side finds the view refused as before.
+    let kind = MEM_REPLACE_PLACEHOLDER | if on_wine() { MEM_WRITE_WATCH } else { 0 };
     let map_view = || {
         // SAFETY: maps the section over a placeholder; acts only on one.
         counted(Call::Map, || unsafe {
@@ -1751,7 +1756,7 @@ fn show(base: usize, len: usize, slice: &Slice, own: bool) -> bool {
                 base as *const c_void,
                 (slice.index * PAGE) as u64,
                 len,
-                MEM_REPLACE_PLACEHOLDER,
+                kind,
                 PAGE_READWRITE,
                 std::ptr::null_mut(),
                 0,
