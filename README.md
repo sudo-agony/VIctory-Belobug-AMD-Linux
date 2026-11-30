@@ -147,6 +147,23 @@ kernel cannot tell from the title's writes; they are compared and not sent up
 | The same by 4 KiB pages (not in the tree) | -3.9 ± 1.9, but a page the title rewrote with the bytes the CPU's side holds is not sent, the case that broke the picture in run tile1-0; untested for that |
 | Copies 128 bytes at a time through AVX2 instead of `rep movsb` (Zen 3's `rep movsb` copies at 3.7 GB/s instead of 9 where source and destination are not 32-byte aligned to each other) | +0.4 ± 1.6: the copies here are aligned |
 
+The copies are not what the frame waits for, though. Once a frame one
+submission refreshes most of them at once (`submit: refreshes ahead of
+writes`, 27-30 ms, run tl1 of 2026-11-30), and inside that burst the six
+`victory-wide` threads and the submitting one spend 23 of their 26 ms
+waiting for the guards' lock (`crate::watch::GUARDS`), held alone by
+`guard` while it makes blocks read-only: some 1,200 `VirtualProtect` a frame
+with the faults', one at a time behind Wine's memory lock and the kernel's
+mmap lock (`perf trace`: 2,000-3,000 `mprotect` per 10 s on the submitting
+thread alone). Copying runs at about 3 GB/s in all, far under the memory's
+bandwidth. So the next gain is fewer protection changes, not fewer bytes.
+
+| Change, in-run A/B or measured | Result |
+|---|---|
+| The guards taken shared for looks and for `publish` (only bits are set; without port #6 every writer holds them alone) | -1.2 ± 1.4 ms a frame: the waits move to `guard`'s own hold |
+| Free RAM asked once a quarter second instead of before every submission (Wine reads `/proc/meminfo` each time) | about 1.5 reads a frame fewer; the rest of the 70 reads a second are RADV's budget questions, about 0.3 ms a frame: not kept |
+| The release build (thin LTO, no diagnostics) against `diag` | not measured: with the scripted keys let through, release stays at the title screen (13 draws a frame) |
+
 ### What it needs, and why
 
 | | Why |
