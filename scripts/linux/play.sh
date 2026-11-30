@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Starts the title under GE-Proton's Wine with the settings scripts/play.ps1 uses (README.md, "Linux").
 #   scripts/linux/play.sh [options] <path of your own copy's executable>
+# Each run's output is also kept in ~/.local/share/victory/logs/play-<date>.log.
 # --safe                 without the newer, faster ways (the first thing to try when something is wrong)
 # --ray-tracing          the title's own ray-traced indirect light
 # --build diag|release   target/x86_64-pc-windows-msvc/diag (the default) or .../release
@@ -89,5 +90,10 @@ export WINEDLLOVERRIDES=${WINEDLLOVERRIDES:+$WINEDLLOVERRIDES;}d3d12,d3d12core,d
 export WINEDEBUG=${WINEDEBUG:--all}
 
 exe_windows=Z:$(realpath "$exe" | tr / '\\')
+# A crash report names only addresses; what led up to it is in this log.
+logs=$HOME/.local/share/victory/logs
+mkdir -p "$logs"
+log=$logs/play-$(date +%Y%m%d-%H%M%S).log
+echo "logging to $log"
 cd "$repo" # victory.toml is looked for here
-exec "$wine" "$victory" run "$exe_windows" --execute
+exec "$wine" "$victory" run "$exe_windows" --execute > >(tee "$log") 2>&1
