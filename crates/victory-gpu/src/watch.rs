@@ -1968,7 +1968,7 @@ fn open_faulted(at: usize) -> (usize, std::time::Duration) {
     if !port_guard() {
         let g = guards();
         let waited = began.elapsed();
-        let opened = open(&g, at, at + 1);
+        let opened = opening_for(3, || open(&g, at, at + 1));
         if opened != 0 {
             g.opened(block);
         }
@@ -2000,7 +2000,7 @@ fn open_faulted(at: usize) -> (usize, std::time::Duration) {
         } else {
             None
         };
-        let opened = open_given(&g, at, at + 1, given.as_deref());
+        let opened = opening_for(3, || open_given(&g, at, at + 1, given.as_deref()));
         if opened != 0 {
             g.opened(block);
             port6_count(P6_FAULTS, 1);
@@ -2164,6 +2164,35 @@ fn published(start: usize, end: usize) -> bool {
     // then clears the other, which an asking that is publishing the block may
     // just be setting.)
     light() && PUBLISHED.all(first, last) && !BESIDE.any(first, last)
+}
+
+/// Diagnostics, since the last frame line: protection changes by who made
+/// them. Calls made read-only by refreshes and their blocks, other views made
+/// read-only, then blocks opened: by write faults, by our own writes
+/// ([`writing`]), because a view of their page was mapped, and for the rest.
+#[cfg(feature = "diagnostics")]
+pub(crate) static PROTECTIONS: [std::sync::atomic::AtomicU64; 7] = [const { std::sync::atomic::AtomicU64::new(0) }; 7];
+
+#[cfg(feature = "diagnostics")]
+fn changed(what: usize, n: u64) {
+    PROTECTIONS[what].fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(feature = "diagnostics")]
+thread_local! {
+    /// Why this thread opens blocks now ([`PROTECTIONS`]: 3 fault, 4 ours, 5
+    /// a view mapped, 6 the rest).
+    static OPENING: std::cell::Cell<usize> = const { std::cell::Cell::new(6) };
+}
+
+/// Runs `f` with blocks it opens counted as opened for `why` ([`PROTECTIONS`]).
+fn opening_for<T>(_why: usize, f: impl FnOnce() -> T) -> T {
+    #[cfg(feature = "diagnostics")]
+    let before = OPENING.replace(_why);
+    let out = f();
+    #[cfg(feature = "diagnostics")]
+    OPENING.set(before);
+    out
 }
 
 /// Since the last frame line: what asking about title memory was. Kernel
@@ -3063,6 +3092,8 @@ fn protect_alias(g: &Guards, block: usize, claims: Option<&mut Claims>) -> bool 
     // SAFETY: title view memory; only its protection changes.
     let done = unsafe { VirtualProtect((block * BLOCK) as *const _, BLOCK, PAGE_READONLY, &mut old) } != 0;
     #[cfg(feature = "diagnostics")]
+    changed(2, 1);
+    #[cfg(feature = "diagnostics")]
     {
         tally(5, 1);
         tally(8, started.elapsed().as_nanos() as u64);
@@ -3090,6 +3121,11 @@ fn protect_here(g: &Guards, from: usize, to: usize) {
         #[cfg(feature = "diagnostics")]
         let started = std::time::Instant::now();
         // SAFETY: title view memory; only its protection changes.
+        #[cfg(feature = "diagnostics")]
+        {
+            changed(0, 1);
+            changed(1, (to - from) as u64);
+        }
         let mut done = unsafe {
             VirtualProtect(
                 (from * BLOCK) as *const _,
@@ -3220,6 +3256,8 @@ fn unguard(g: &Guards, blocks: &[usize]) {
         g.clean.remove(block);
         PUBLISHED.clear(block);
     }
+    #[cfg(feature = "diagnostics")]
+    changed(OPENING.get(), blocks.len() as u64);
     for &block in blocks {
         let mut old = 0;
         // SAFETY: a block we made read-only.
@@ -3249,7 +3287,7 @@ pub fn writing(at: usize, len: usize) {
     let last = at.saturating_add(len).div_ceil(BLOCK);
     if !light() || PROTECTED.any(at / BLOCK, last) {
         let g = guards_timed();
-        let opened = open(&g, at, at.saturating_add(len));
+        let opened = opening_for(4, || open(&g, at, at.saturating_add(len)));
         #[cfg(feature = "diagnostics")]
         {
             tally(6, opened as u64);
@@ -3404,7 +3442,7 @@ pub(crate) fn views_mapped(section: usize, offset: u64, len: usize) {
         ranges.iter().flat_map(|&(at, n)| g.protected.range(at / BLOCK..(at + n).div_ceil(BLOCK)).collect::<Vec<_>>()).collect();
     #[cfg(feature = "diagnostics")]
     ALIASES[2].fetch_add(blocks.len() as u64, std::sync::atomic::Ordering::Relaxed);
-    unguard(&g, &blocks);
+    opening_for(5, || unguard(&g, &blocks));
 }
 
 /// The runtime is about to unmap a view of which it maps a part again at

@@ -7926,6 +7926,18 @@ fn split_line(frames: f64) {
         h[2],
         aside::WAITED.swap(0, Ordering::Relaxed) as f64 / 1e3 / frames,
     );
+    let c: Vec<f64> = crate::watch::PROTECTIONS.iter().map(|n| n.swap(0, Ordering::Relaxed) as f64 / frames).collect();
+    tracing::info!(
+        "protection changes per frame: made read-only by refreshes {:.0} blocks in {:.0} calls, other views {:.0}; opened by write \
+         faults {:.0}, by our own writes {:.0}, as a view of their page was mapped {:.0}, else {:.0}",
+        c[1],
+        c[0],
+        c[2],
+        c[3],
+        c[4],
+        c[5],
+        c[6],
+    );
     let same: Vec<f64> = crate::shadow::same_stats().iter().map(|&n| n as f64 / 1e6 / frames).collect();
     if same[0] + same[4] > 0.0 {
         tracing::info!(

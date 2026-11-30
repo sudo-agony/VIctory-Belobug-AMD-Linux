@@ -162,7 +162,24 @@ bandwidth. So the next gain is fewer protection changes, not fewer bytes.
 |---|---|
 | The guards taken shared for looks and for `publish` (only bits are set; without port #6 every writer holds them alone) | -1.2 ± 1.4 ms a frame: the waits move to `guard`'s own hold |
 | Free RAM asked once a quarter second instead of before every submission (Wine reads `/proc/meminfo` each time) | about 1.5 reads a frame fewer; the rest of the 70 reads a second are RADV's budget questions, about 0.3 ms a frame: not kept |
-| The release build (thin LTO, no diagnostics) against `diag` | not measured: with the scripted keys let through, release stays at the title screen (13 draws a frame) |
+| The release build (thin LTO, no diagnostics) against `diag` | not scripted (with the scripted keys let through, release stays at the title screen); played by hand: about 10 fps in the prison, 13-20 on the boat, **use `--build release` to play** |
+
+Where the protection changes come from, per frame (diagnostics line
+"protection changes per frame", 2026-11-30): blocks opened by write faults
+250-450, made read-only again by refreshes 200-470 calls (300-800 blocks),
+other views of their pages made read-only 30-480, the rest (our own writes,
+views mapped anew) 10-170. A written block costs a fault and two changes. Of
+the faults that open a block again, most come 2 or 3 presents after the one
+before: the title writes each of three per-frame buffers once every third
+frame.
+
+| Change, in-run A/B | on minus off, ms a frame |
+|---|---|
+| A block opened again within 3 presents, 3 times in a row, rests 500 ms: told written at every asking and copied, not guarded (diff in `~/.cache/victory/experiments/2026-11-30-copy-volume/guard-frames.diff`) | +27.3 ± 2.7: fault opens 250 to 130 a frame, but every refresh over a resting block copies it, sends it up and hashes it again |
+| `VICTORY_GUARD_REST=0` (no 3 ms rest after a fault), as the switch's off phase | the rest is worth -2.3 ± 2.0: it stays |
+
+So guarding is cheaper than copying what might have changed, and each
+protection change costs what Wine and the kernel make it cost.
 
 ### What it needs, and why
 
