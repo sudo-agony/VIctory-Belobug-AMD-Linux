@@ -7926,6 +7926,32 @@ fn split_line(frames: f64) {
         h[2],
         aside::WAITED.swap(0, Ordering::Relaxed) as f64 / 1e3 / frames,
     );
+    let same: Vec<f64> = crate::shadow::same_stats().iter().map(|&n| n as f64 / 1e6 / frames).collect();
+    if same[0] + same[4] > 0.0 {
+        tracing::info!(
+            "refresh copies per frame (VICTORY_COPY_SAME): view memory {:.1} MB, {:.1} MB of it in 4 KiB pages that held the same \
+             ({:.1} MB of those landed in lately), {:.1} MB in dwords that changed; other memory {:.1} MB, {:.1} MB ({:.1} MB), {:.1} MB",
+            same[0],
+            same[1],
+            same[2],
+            same[3],
+            same[4],
+            same[5],
+            same[6],
+            same[7],
+        );
+        let blocks: Vec<f64> = crate::shadow::parts_changed_stats().iter().map(|&n| n as f64 / frames).collect();
+        tracing::info!(
+            "view blocks copied per frame by their 4 KiB parts that changed (VICTORY_COPY_SAME): none {:.0}, 1 {:.0}, 2 {:.0}, \
+             3-4 {:.0}, 5-8 {:.0}, 9-16 {:.0}",
+            blocks[0],
+            blocks[1],
+            blocks[2],
+            blocks[3],
+            blocks[4],
+            blocks[5],
+        );
+    }
 }
 
 /// Whether a submission's refreshes of host copies run on several threads,

@@ -126,6 +126,27 @@ card does that search. With `VICTORY_CARD_BUFFERS_MIN_MB=1` the CPU compares
 (three alternating runs each, every run within 1.5 ms of its side's mean).
 **On in `play.sh`.**
 
+What is left is copy volume: some 95 MB a frame, six threads copying at once
+near the memory's bandwidth. `VICTORY_COPY_SAME=1` (diagnostics builds; it
+reads every copied byte twice) says how much of it changed (2026-11-30, the
+same scene, 85 ms a frame):
+
+| Memory | Copied a frame | In 4 KiB pages that held the same | In dwords that changed |
+|---|---|---|---|
+| Views (guarded, 64 KiB blocks) | 64-70 MB | 37-42 MB | 15-18 MB |
+| Write-watched (4 KiB pages) | 26-31 MB | 24-29 MB, 20-25 MB of it pages shaders' writes were just put into | 0.8 MB |
+
+The write-watched pages that held the same are our own landings, which the
+kernel cannot tell from the title's writes; they are compared and not sent up
+(`VICTORY_LAND_ECHO`, 30 MB a frame). Tried to copy less, and not shipped:
+
+| Change, in-run A/B | on minus off, ms a frame |
+|---|---|
+| A fault opens only the 4 KiB page it hit; a second page in the same block opens it whole, and from then on (`VICTORY_GUARD_PARTS`, diff in `~/.cache/victory/experiments/2026-11-30-copy-volume/guard-parts.diff`) | -0.8 ± 1.3, +0.6 ± 1.8: of some 410 blocks a frame opened in one page, 280 are written in a second before they are taken. Without remembering those, faults go from 350 to 670 a frame and the frame to 94.5 ms |
+| `VICTORY_SEND_CHANGED=1`: copies in the card's memory send up only the dwords that changed | +7.1 ± 2.2 and +9.3 ± 2.2: 190,000 runs a frame sent up |
+| The same by 4 KiB pages (not in the tree) | -3.9 ± 1.9, but a page the title rewrote with the bytes the CPU's side holds is not sent, the case that broke the picture in run tile1-0; untested for that |
+| Copies 128 bytes at a time through AVX2 instead of `rep movsb` (Zen 3's `rep movsb` copies at 3.7 GB/s instead of 9 where source and destination are not 32-byte aligned to each other) | +0.4 ± 1.6: the copies here are aligned |
+
 ### What it needs, and why
 
 | | Why |

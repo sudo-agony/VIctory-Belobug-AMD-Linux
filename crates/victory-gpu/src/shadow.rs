@@ -2124,6 +2124,94 @@ pub(crate) fn send_stats() -> [u64; 4] {
     [0, 1, 2, 3].map(|i| SEND[i].swap(0, Ordering::Relaxed))
 }
 
+/// Whether refreshes count how much of what they copy held the same already
+/// (`VICTORY_COPY_SAME=1`): what finer dirty regions could save at most.
+/// Reads every copied byte twice, so for measuring only.
+#[cfg(feature = "diagnostics")]
+fn copy_same_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_COPY_SAME").is_some_and(|v| v == "1"))
+}
+
+/// Since the last frame-rate line, of view memory and of other memory: bytes
+/// copied, those in 4 KiB pages that held the same, those of them that
+/// shaders' writes were put into lately, and those in dwords that changed.
+#[cfg(feature = "diagnostics")]
+static SAME: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
+
+/// [`SAME`], taken.
+#[cfg(feature = "diagnostics")]
+pub(crate) fn same_stats() -> [u64; 8] {
+    std::array::from_fn(|i| SAME[i].swap(0, Ordering::Relaxed))
+}
+
+#[cfg(feature = "diagnostics")]
+impl Shadow {
+    /// Counts into [`SAME`] what copying title memory at `from` over `held`
+    /// (`len` bytes) would change.
+    fn count_same(&self, from: usize, held: *const u8, len: usize) {
+        thread_local! {
+            static TITLE: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        const PIECE: usize = 4096;
+        // Of the view block being looked at: its number, and its parts that changed.
+        let mut block = (usize::MAX, 0usize);
+        let tell = |block: (usize, usize)| {
+            if block.0 != usize::MAX {
+                let bucket = match block.1 {
+                    0 => 0,
+                    1 => 1,
+                    2 => 2,
+                    3..=4 => 3,
+                    5..=8 => 4,
+                    _ => 5,
+                };
+                PARTS_CHANGED[bucket].fetch_add(1, Ordering::Relaxed);
+            }
+        };
+        TITLE.with_borrow_mut(|title| {
+            let mut at = 0;
+            while at < len {
+                let n = (PIECE - (from + at) % PIECE).min(len - at);
+                title.resize(n, 0);
+                crate::host::copy_mapped(title.as_mut_ptr(), (from + at) as *const u8, n, false);
+                // SAFETY: the caller's range of the copy's CPU side.
+                let was = unsafe { std::slice::from_raw_parts(held.add(at), n) };
+                let changed: usize = title.chunks(4).zip(was.chunks(4)).filter(|(a, b)| a != b).map(|(a, _)| a.len()).sum();
+                let kind = if crate::watch::known_view(from + at) { 0 } else { 4 };
+                SAME[kind].fetch_add(n as u64, Ordering::Relaxed);
+                if changed == 0 {
+                    SAME[kind + 1].fetch_add(n as u64, Ordering::Relaxed);
+                    if crate::watch::landed_lately(from + at, n, 2) {
+                        SAME[kind + 2].fetch_add(n as u64, Ordering::Relaxed);
+                    }
+                }
+                SAME[kind + 3].fetch_add(changed as u64, Ordering::Relaxed);
+                if kind == 0 {
+                    if (from + at) / PAGE != block.0 {
+                        tell(block);
+                        block = ((from + at) / PAGE, 0);
+                    }
+                    block.1 += usize::from(changed != 0);
+                }
+                at += n;
+            }
+        });
+        tell(block);
+    }
+}
+
+/// Since the last frame-rate line: view blocks refreshes copied, by how many
+/// of their 4 KiB parts changed: none, 1, 2, 3-4, 5-8, 9-16.
+#[cfg(feature = "diagnostics")]
+static PARTS_CHANGED: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+
+/// [`PARTS_CHANGED`], taken.
+#[cfg(feature = "diagnostics")]
+pub(crate) fn parts_changed_stats() -> [u64; 6] {
+    std::array::from_fn(|i| PARTS_CHANGED[i].swap(0, Ordering::Relaxed))
+}
+
 /// Whether what shaders wrote goes into title memory run by run
 /// ([`put_changed`]; on by default, `VICTORY_EXACT_BACK=0` writes the whole
 /// stretch from the first changed byte to the last, as before).
@@ -4193,6 +4281,13 @@ impl Shadow {
         const LONG: usize = 1 << 20;
         const PART: usize = 256 << 10;
         let bytes = runs.iter().map(|r| r.1 - r.0).sum();
+        #[cfg(feature = "diagnostics")]
+        if copy_same_on() {
+            for &(from, to, _) in &runs {
+                // SAFETY: runs lie inside the buffer, so inside the mapping.
+                self.count_same(from, unsafe { self.data.add(from - self.start as usize) }, to - from);
+            }
+        }
         if bytes < LONG || !crate::watch::light() {
             for (from, to, known) in runs {
                 self.take(from, to, known);

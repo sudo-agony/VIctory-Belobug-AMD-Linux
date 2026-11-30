@@ -1649,6 +1649,12 @@ fn known_views(first: usize, last: usize) -> bool {
     views_known() && light() && VIEWS.any(first, last)
 }
 
+/// Whether the block at `at` is known view memory ([`VIEWS`]).
+#[cfg(feature = "diagnostics")]
+pub(crate) fn known_view(at: usize) -> bool {
+    VIEWS.any(at / BLOCK, at / BLOCK + 1)
+}
+
 /// Whether view memory once guarded is known as such ([`VIEWS`]) and not
 /// asked of the kernel again, which refuses it: with renderer port #6, or
 /// alone (`VICTORY_VIEWS_KNOWN=1`, A/B-able by that name). Under Wine a
