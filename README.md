@@ -9,7 +9,27 @@ title's calls straight to Windows and draws through Direct3D 12, so it runs as
 a Windows program under Wine with vkd3d-proton, built on Linux with
 `cargo-xwin`. A native port would mean writing Wine's job and a Vulkan back end
 over again. Windows still builds and runs as before. Start at
+[Installers](#installers), or by hand at
 [Running it on Linux](#running-it-on-linux).
+
+## Installers
+
+Each [release](https://github.com/4G0NYY/VIctory-Belobug-AMD-Linux/releases)
+has two small installers, pinned to the release's commit. They download the
+toolchain and the source, build VIctory on your PC, ask for your copy's
+executable and make a launcher. They install no game files. Run one again to
+update.
+
+| | Run | What it does | Launch with |
+|---|---|---|---|
+| Linux | `bash victory-install-linux.sh` | the packages below (pacman, apt, dnf or zypper), rustup and `cargo-xwin`, `make-proton.sh`, the build, `victory.toml` | `victory-play` or "VIctory" in the applications menu |
+| Windows | unzip `victory-install-windows.zip`, double-click `install.cmd` | Git, rustup and the VS 2022 Build Tools through winget if missing, the build, `victory.toml` | "VIctory" in the Start menu |
+
+Everything goes in `~/.local/share/victory` or `%LOCALAPPDATA%\victory`. The
+first run takes about an hour and 8-10 GB. The launchers take `play.sh`'s and
+`play.ps1`'s options. `scripts/package-installer.sh` makes the release files;
+GitHub Actions (`installer.yml`) and GitLab CI (`.gitlab-ci.yml`) run it on
+`main` and release on `v*` tags.
 
 ## The goal
 
