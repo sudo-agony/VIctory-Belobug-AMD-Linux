@@ -144,7 +144,7 @@ kernel cannot tell from the title's writes; they are compared and not sent up
 |---|---|
 | A fault opens only the 4 KiB page it hit; a second page in the same block opens it whole, and from then on (`VICTORY_GUARD_PARTS`, diff in `~/.cache/victory/experiments/2026-11-30-copy-volume/guard-parts.diff`) | -0.8 ± 1.3, +0.6 ± 1.8: of some 410 blocks a frame opened in one page, 280 are written in a second before they are taken. Without remembering those, faults go from 350 to 670 a frame and the frame to 94.5 ms |
 | `VICTORY_SEND_CHANGED=1`: copies in the card's memory send up only the dwords that changed | +7.1 ± 2.2 and +9.3 ± 2.2: 190,000 runs a frame sent up |
-| The same by 4 KiB pages (not in the tree) | -3.9 ± 1.9, but a page the title rewrote with the bytes the CPU's side holds is not sent, the case that broke the picture in run tile1-0; untested for that |
+| The same by 4 KiB pages (`VICTORY_SEND_PAGES`, diff in `~/.cache/victory/experiments/2026-12-01-sends/send-pages.diff`) | -1.4 ± 1.1 over 4 runs (128 pairs; one run before: -3.9 ± 1.9). Sends up 10.5 of 40 MB a frame, but the bus is not what the frame waits for. The up-copy check (`VICTORY_UPCOPY_CHECK=1`) found no undeclared shader writes at rest in the prologue, so the tile1-0 hazard was not seen here; still, an unchanged page over such a write would be lost |
 | Copies 128 bytes at a time through AVX2 instead of `rep movsb` (Zen 3's `rep movsb` copies at 3.7 GB/s instead of 9 where source and destination are not 32-byte aligned to each other) | +0.4 ± 1.6: the copies here are aligned |
 
 The copies are not what the frame waits for, though. Once a frame one
@@ -178,8 +178,28 @@ frame.
 | A block opened again within 3 presents, 3 times in a row, rests 500 ms: told written at every asking and copied, not guarded (diff in `~/.cache/victory/experiments/2026-11-30-copy-volume/guard-frames.diff`) | +27.3 ± 2.7: fault opens 250 to 130 a frame, but every refresh over a resting block copies it, sends it up and hashes it again |
 | `VICTORY_GUARD_REST=0` (no 3 ms rest after a fault), as the switch's off phase | the rest is worth -2.3 ± 2.0: it stays |
 
+| Each protection change of a refresh's made 10 us slower (diff `protect-delay.diff` beside the one above) | +3.0 ± 1.8 over 2 runs: 475 such changes a frame, 218 of runs and 257 of other views |
+| A refresh's protection changes made with one Wine call: a private class of `NtSetInformationVirtualMemory` that changes many ranges under one hold of Wine's lock (`ntdll-protect-ranges.patch` and `protect-batch.diff` beside the one above) | +1.2 ± 1.6 over 2 runs: a change still costs 23-26 us inside one call, so the cost is Wine's per-range work and `mprotect`, not the lock or the call; the faults wait longer for the lock held over a batch (52 against 41 ms a frame) |
+
 So guarding is cheaper than copying what might have changed, and each
 protection change costs what Wine and the kernel make it cost.
+
+The kernel's own write watch for view memory (userfaultfd write protection
+read back with `PAGEMAP_SCAN`) was measured too, 2026-11-30, before building
+it. A scan walks every mapping and page entry in its range, written or not:
+about 0.45 us per mapping and 0.32 ms per GiB on kernel 7.3 (a C benchmark,
+`~/.cache/victory/experiments/2026-11-30-pagemap-scan/scanbench.c`). The
+title's views are about 32,000 mappings over 22 GB (7 GB of pages shown at
+up to 10 addresses each):
+
+| Scan | ms a frame |
+|---|---|
+| All view memory, once per submission (16 a frame) | about 21 a scan, 340 a frame |
+| The view ranges a frame's refreshes check (about 1,450) and every other view of their pages, from fault books and `/proc/<pid>/maps` of one run (`walk.py`) | 17-20 with a scan per range, 6.6-7.0 with one scan of them all a frame (too late for every submission but the first) |
+| What the guards cost the refreshing threads now | 11-14 (8 changing protections, 3-5 waiting for the guards) |
+
+A guarded block nobody wrote costs nothing to check; a scanned one costs its
+walk. Not built.
 
 ### What it needs, and why
 
