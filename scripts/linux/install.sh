@@ -7,7 +7,7 @@ set -euo pipefail
 
 # The release pipeline pins these to the commit it was built from (scripts/package-installer.sh).
 source_url=https://github.com/4G0NYY/VIctory-Belobug-AMD-Linux
-source_ref=main
+source_ref=belobug-linux
 
 # play.sh keeps its prefix and logs here too.
 home=$HOME/.local/share/victory

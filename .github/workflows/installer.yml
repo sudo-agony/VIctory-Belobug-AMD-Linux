@@ -2,8 +2,8 @@ name: Installer
 
 on:
   push:
-    branches: [main]
-    tags: ['v*']
+    branches: [belobug-linux]
+    tags: ['belobug-v*']
   pull_request:
     paths: ['scripts/install.*', 'scripts/linux/install.sh', 'scripts/package-installer.sh']
   workflow_dispatch:

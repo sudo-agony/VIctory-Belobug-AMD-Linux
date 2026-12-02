@@ -19,7 +19,7 @@ cp "$here/install.cmd" "$out/windows/install.cmd"
 (cd "$out/windows" && zip -q ../victory-install-windows.zip install.cmd install.ps1)
 rm -r "$out/windows"
 
-# A pin that did not take would install whatever main is on the day.
+# A pin that did not take would install whatever belobug-linux is on the day.
 grep -qx "source_ref=$commit" "$out/victory-install-linux.sh"
 unzip -p "$out/victory-install-windows.zip" install.ps1 | grep -q "^\$SourceRef = '$commit'"
 ls -l "$out"

@@ -12,9 +12,15 @@ over again. Windows still builds and runs as before. Start at
 [Installers](#installers), or by hand at
 [Running it on Linux](#running-it-on-linux).
 
+**This is the `belobug-linux` branch.** `main` is now
+[VIctory xmem](https://github.com/lobomfz/VIctory-xmem): on Linux with an AMD
+card it maps the title's memory into the GPU with a patched RADV and runs the
+prologue at about twice this branch's frame rate. It cannot run on Windows, so
+the Windows installer is released from here.
+
 ## Installers
 
-Each [release](https://github.com/4G0NYY/VIctory-Belobug-AMD-Linux/releases)
+Each `belobug-v*` [release](https://github.com/4G0NYY/VIctory-Belobug-AMD-Linux/releases)
 has two small installers, pinned to the release's commit. They download the
 toolchain and the source, build VIctory on your PC, ask for your copy's
 executable and make a launcher. They install no game files. Run one again to
@@ -29,7 +35,7 @@ Everything goes in `~/.local/share/victory` or `%LOCALAPPDATA%\victory`. The
 first run takes about an hour and 8-10 GB. The launchers take `play.sh`'s and
 `play.ps1`'s options. `scripts/package-installer.sh` makes the release files;
 GitHub Actions (`installer.yml`) and GitLab CI (`.gitlab-ci.yml`) run it on
-`main` and release on `v*` tags.
+`belobug-linux` and release on `belobug-v*` tags.
 
 ## The goal
 
@@ -236,7 +242,7 @@ walk. Not built.
 ```sh
 sudo pacman -S --needed base-devel git clang lld llvm flex bison autoconf python winetricks rustup
 cargo install --locked cargo-xwin
-git clone https://github.com/4G0NYY/VIctory-Belobug-AMD-Linux
+git clone --branch belobug-linux https://github.com/4G0NYY/VIctory-Belobug-AMD-Linux
 cd VIctory-Belobug-AMD-Linux
 cp victory.example.toml victory.toml        # paths as Wine sees them: / is Z:\
 scripts/linux/make-proton.sh                # a minute or two plus downloads; makes GE-Proton11-14-victory

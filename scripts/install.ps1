@@ -7,7 +7,7 @@ $ErrorActionPreference = 'Stop'
 
 # The release pipeline pins these to the commit it was built from (scripts/package-installer.sh).
 $SourceUrl = 'https://github.com/4G0NYY/VIctory-Belobug-AMD-Linux'
-$SourceRef = 'main'
+$SourceRef = 'belobug-linux'
 
 $Root = Join-Path $env:LOCALAPPDATA 'victory'
 $Src = Join-Path $Root 'src'

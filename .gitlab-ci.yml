@@ -1,12 +1,12 @@
-# Builds the installers (scripts/package-installer.sh) on main and releases them on v* tags.
+# Builds the installers (scripts/package-installer.sh) on belobug-linux and releases them on belobug-v* tags.
 # The Rust checks run on GitHub (.github/workflows/ci.yml): they need Windows runners.
 
 stages: [check, package, release]
 
 workflow:
   rules:
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
-    - if: $CI_COMMIT_TAG =~ /^v/
+    - if: $CI_COMMIT_BRANCH == "belobug-linux"
+    - if: $CI_COMMIT_TAG =~ /^belobug-v/
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
 
 installer-ps1:
@@ -37,7 +37,7 @@ release:
   image: registry.gitlab.com/gitlab-org/cli:latest
   needs: [installer]
   rules:
-    - if: $CI_COMMIT_TAG =~ /^v/
+    - if: $CI_COMMIT_TAG =~ /^belobug-v/
   script:
     - echo "releasing $CI_COMMIT_TAG"
   release:
