@@ -6,6 +6,27 @@ console shares it, so nothing is copied back and forth every frame.
 
 No game files in here. Bring your own dump.
 
+## This fork
+
+[lobomfz/VIctory-xmem](https://github.com/lobomfz/VIctory-xmem) with an installer
+and a release pipeline. Earlier work on this repository (the guard and copy path
+of [Belobug's fork](https://github.com/Belobug/VIctory-Belobug-AMD) under Wine)
+lives on in the `belobug-linux` branch, which still releases the Windows installer.
+
+| | This branch (`main`) | `belobug-linux` |
+|---|---|---|
+| Runs on | Linux, AMD card with resizable BAR | Windows; Linux under GE-Proton |
+| Prologue, 1920x1080, no ray tracing, 5950X + RX 7800 XT, diagnostics build | 29-33 ms a frame (30-34 fps) | 67-76 ms a frame (13-15 fps) |
+
+### Install
+
+Download `victory-install-linux.sh` from the latest release and run it. It installs
+the build tools (Arch; on other distributions it lists them and `setup.sh` names
+what is missing), Rust, this source, GE-Proton with VIctory's wineserver and ntdll.so
+(`scripts/linux/make-proton.sh`), runs `setup.sh` and `run.sh shaders`, and adds a
+`victory-play` launcher that passes its arguments to `run.sh play`. Run it again to
+update. About 15 GB and an hour the first time.
+
 ## Status (2026-11-27)
 
 About 44 fps at 1080p (Series X profile, ray tracing off) on the one machine

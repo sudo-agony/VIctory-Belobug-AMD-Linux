@@ -1,0 +1,46 @@
+ntdll: report placeholders in NtQueryVirtualMemory.
+
+MemoryRegionInformationEx (class 7) is answered as MemoryRegionInformation,
+and a reservation placeholder that nothing is mapped into sets Windows'
+PlaceholderReservation bit (8) of RegionType. Without either, VIctory takes
+every unmapped block of the title's memory for one that may have been
+committed behind its back and asks about it again at every refresh: about
+12,000 questions a frame, ~80 us each behind Wine's one memory lock
+(15-30 ms a frame on an RX 7800 XT).
+
+Wine is LGPL-2.1-or-later, and so is this patch.
+
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -6193,7 +6193,8 @@
+     {
+         info->AllocationBase = view->base;
+         info->AllocationProtect = get_win32_prot( view->protect, view->protect );
+-        info->RegionType = 0; /* FIXME */
++        info->RegionType = 0; /* FIXME: only PlaceholderReservation is reported */
++        if (view->protect & VPROT_FREE_PLACEHOLDER) info->PlaceholderReservation = 1;
+         if (len >= FIELD_OFFSET(MEMORY_REGION_INFORMATION, CommitSize))
+             info->RegionSize = view->size;
+         if (len >= FIELD_OFFSET(MEMORY_REGION_INFORMATION, PartitionId))
+@@ -6626,6 +6627,7 @@
+             return get_memory_section_name( process, addr, buffer, len, res_len );
+ 
+         case MemoryRegionInformation:
++        case MemoryRegionInformationEx:
+             return get_memory_region_info( process, addr, buffer, len, res_len );
+ 
+         case MemoryImageInformation:
+--- a/include/winternl.h
++++ b/include/winternl.h
+@@ -2503,7 +2503,10 @@
+             ULONG MappedPageFile : 1;
+             ULONG MappedPhysical : 1;
+             ULONG DirectMapped : 1;
+-            ULONG Reserved : 26;
++            ULONG SoftwareEnclave : 1;
++            ULONG PageSize64K : 1;
++            ULONG PlaceholderReservation : 1;
++            ULONG Reserved : 23;
+         } DUMMYSTRUCTNAME;
+     } DUMMYUNIONNAME;
+     SIZE_T RegionSize;
